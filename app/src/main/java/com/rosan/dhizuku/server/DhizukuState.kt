@@ -42,13 +42,17 @@ data object DhizukuState {
             }
         }
 
-        permissions.forEach {
-            dpm.setPermissionGrantState(
-                admin,
-                admin.packageName,
-                it,
-                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
-            )
+        permissions.forEach { permission ->
+            runCatching {
+                dpm.setPermissionGrantState(
+                    admin,
+                    admin.packageName,
+                    permission,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                )
+            }.onFailure {
+                android.util.Log.w("DhizukuState", "Failed to grant permission $permission", it)
+            }
         }
     }
 

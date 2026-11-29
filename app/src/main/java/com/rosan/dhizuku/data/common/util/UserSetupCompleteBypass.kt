@@ -5,6 +5,7 @@ import android.app.admin.IDevicePolicyManager
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import android.os.ParcelFileDescriptor
 import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
@@ -50,10 +51,30 @@ object UserSetupCompleteBypass {
     fun restorePending(context: Context): Boolean {
         val prefs = recoveryPreferences(context)
         val userId = prefs.getInt(KEY_USER_ID, -1)
-        val original = prefs.getString(KEY_ORIGINAL, null) ?: return userId == -1
+        val original = prefs.getString(KEY_ORIGINAL, null)
+        if (original == null) {
+            if (!restoreLegacyStuckValue(context, userId)) return false
+            return prefs.edit().clear().commit()
+        }
         if (userId < 0 || !writeSetting(userId, original)) return false
         refreshUserSetupComplete(context, userId)
         return prefs.edit().clear().commit()
+    }
+
+    private fun restoreLegacyStuckValue(context: Context, storedUserId: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val userId = storedUserId.takeIf { it >= 0 } ?: Process.myUid() / 100000
+        val setup = shizukuExec(
+            "settings", "--user", "$userId", "get", "secure", "user_setup_complete"
+        ) ?: return true
+        if (setup.code != 0 || setup.output.trim() != "0") return true
+        val provisioned = shizukuExec(
+            "settings", "--user", "$userId", "get", "global", "device_provisioned"
+        ) ?: return true
+        if (provisioned.code != 0 || provisioned.output.trim() != "1") return true
+        if (!writeSetting(userId, "1")) return false
+        refreshUserSetupComplete(context, userId)
+        return true
     }
 
     private fun recoveryPreferences(context: Context) =

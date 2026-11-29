@@ -1,6 +1,6 @@
 # 上游 v2.13.0–v2.13.1 移植记录
 
-更新日期：2026-11-28
+更新日期：2026-11-29
 范围：上游 `iamr0s/Dhizuku` v2.13.0–v2.13.1；基线为 `af20d75`。本 fork 按功能移植，没有直接 merge 上游分支。
 
 ## 当前代码状态
@@ -8,7 +8,8 @@
 - 核心移植已提交并推送至 `origin/main`。
 - `89d12fd`：Dhizuku API 与 Shizuku 命令流程安全/稳定性加固。
 - `078e58b`：Shizuku 激活恢复与授权前身份验证。
-- 截至本文建立时，主线代码为 `078e58b`；本文档是新加的记录，尚未提交。
+- `v2.14.0` 发布标签指向 `078e58b`；当前 `main` / `origin/main` 为 `89688d0`。原始记录已提交，本轮复核补充尚未提交。
+- 本次复核的上游标签目标：`v2.13.0`=`d388b18`，`v2.13.1`=`aae5b6b`。
 
 ## 已移植或已有等价实现
 
@@ -45,17 +46,38 @@
 | --- | --- |
 | 约 32 个 locale 的生物识别标题/副标题和商店 changelog 翻译 | 未补齐；原生系统提示只有英文和简体中文，其他语言可能回退为英文。影响翻译完整度，不影响认证功能。若要完整支持现有所有语言，可单独补资源。 |
 | 拨号彩蛋 `*#*#3449858#*#*`（`937b010`） | 有意不加；纯隐藏彩蛋，需要额外接收入口，不属于权限管理必需功能。 |
-| KSP `2.3.12 → 2.3.14`、Gradle Wrapper `9.8.0 → 9.9.1` | 暂缓为独立构建维护任务，不与功能移植混在一起。 |
+| KSP `2.3.12 → 2.3.14`、Gradle Wrapper `9.8.0 → 9.9.2` | 暂缓为独立构建维护任务，不与功能移植混在一起。构建工具需要单独验证 Flutter/Android 构建。 |
 | AGP `9.4.1 → 9.5.3`、Kotlin `2.4.20 → 2.4.21`、Compose 版本更新 | 暂不采用；fork 页面已改用 Flutter/Prism，Compose 工具链升级不带来当前功能收益，需单独做构建兼容验证。 |
 | 上游降低 `minSdk 26 → 23` 并加入 core library desugaring | 不采用；当前 fork 使用 API 26+ 的 `DeviceAdminService`。降低最低版本需要替换该架构。 |
 | v2.13.1 版本号、Fastlane/商店 changelog | 不照搬；fork 使用独立的 `2.14.0` 版本线和发布说明。 |
 | `TERMS.md` 格式调整 | 未同步；仅文档格式，不影响运行行为。 |
-| Compose 管理列表/设置页重构、开源许可证页、ClickableSpan 链接组件 | 未照搬；属于上游 Compose UI。需要许可证页面时，应按现有 Flutter/Prism UI 单独实现。 |
+| Compose 管理列表/设置页重构、ClickableSpan 链接组件 | 未照搬；属于上游 Compose UI。 |
+| 开源许可证页（`636268a`） | 未移植；原实现依赖 Compose。对依赖许可证透明度有实际价值，可按 Flutter/Prism 单独实现；不影响现有功能。 |
+| 在打开设置页时要求生物识别 | Fork 未复用“授权前验证身份”开关锁设置页；该开关目前只保护待人工批准的 Dhizuku API 授权，符合其名称和原需求。若需要本地设置页保护，应新增独立选项。 |
 | `DaemonService` 常驻通知隐藏/通知内容设置 | 不适用；fork 已采用系统绑定的 `DeviceAdminService`，移除了对应的常驻 Daemon 通知方案。 |
 | 上游 `build.yml` / `release.yml` 产物命名调整 | 不适用；fork 使用自有 Flutter 构建工作流。 |
 | 部分日志删除、OptIn 标记清理及 lint 清理 | 未整体照搬；属于上游局部整理。fork 保留必要的安全和运行诊断日志。 |
 
 上游其他共享运行依赖已核对：`androidx.annotation`、`core-ktx`、Biometric 和 HiddenApiBypass 等已与所需版本一致；Compose 相关依赖因 Flutter UI 迁移而移除。
+
+## 最终差异审查（2026-11-29）
+
+对比基线：fork 自有 v2.13.0=`1fd4918`，当前 fork `main`=`89688d0` / v2.14.0 代码标签=`078e58b`；upstream v2.13.0=`d388b18`、v2.13.1=`aae5b6b`、当前 `upstream/main`=`37e8c76`。上游 v2.13.1 标签之后只有 CI 产物命名与西班牙语文案两处改动，没有新增应用功能。
+
+| 级别 | 差异 | 当前处理/建议 |
+| --- | --- | --- |
+| 已修复 · P2 | `DhizukuAdminService.kt` 的 `verify()` 把 `allowApi=false` / `blocked=true` 当成陈旧记录；启动扫描会删除明确拒绝/拉黑的授权记录。上游 `DaemonService.isStale()` 只按包缺失或签名变化清理。 | 已改为仅按包缺失或签名变化清理；拒绝/拉黑状态继续保留。 |
+| 已修复 · P2 | 2.14 新增监听 `PACKAGE_REMOVED`，但没有忽略 `Intent.EXTRA_REPLACING=true`；APK 更新过程可能被当作卸载并删除授权记录。 | 已跳过替换广播，行为与上游 `6cc95d5` 对齐。 |
+| 已修复 · P2 | `DhizukuState.kt` 逐项授予权限时未捕获单项异常；一项失败会中断后续授权。 | 已逐项隔离失败并记录警告，后续权限继续处理。 |
+| 已修复 · P2（低频） | `UserSetupCompleteBypass.restorePending()` 没有恢复标记时不检查旧版遗留的 `user_setup_complete=0`；上游启动恢复会结合 `device_provisioned=1` 修复。 | 已加入兼容恢复，仅在 Android 12+、设置值为 `0` 且设备已 provision 时恢复。 |
+| 条件性 | 所有者变更拦截比上游严格，遇到核心事务反射不完整会 fail-closed。 | 未发现常规路径比上游更弱；OEM/隐藏 API 解析异常时可能拦截其他 DPM 调用。`clearDeviceOwnerApp()` 是 DevicePolicyManager 外层方法，实际 Binder 调用名为已列入必需集合的 `clearDeviceOwner`，不是缺失事务。 |
+| 有意差异 | 生物识别保护只覆盖待批准的 Dhizuku API 授权，不锁整个设置页；认证能力运行时消失时 fork 拒绝授权，上游允许继续。 | 现有设置文案和安全策略更明确/严格。若要锁设置页，应新增独立选项。 |
+| 可选功能 | 上游应用内开源许可证页、更多语言翻译。 | 许可证页有透明度价值，需用 Flutter/Prism 实现；翻译属于覆盖度提升。 |
+| 不适用/维护 | 上游通知开关依赖前台 `DaemonService`；Compose 页面和纯 Gradle 发布流；上游工具链高于 fork。 | fork 的 `DeviceAdminService` 与 Flutter UI 取代这些结构；Gradle/KSP/AGP/Kotlin 升级应独立验证，不能直接替换 Flutter CI。 |
+
+fork 自有 v2.13.0 已有用户/账户管理与一键冻结；2.14 的新增是兼容性和并发可靠性改进。Shizuku 命令行、Prism UI、无常驻通知服务也属于 fork 自有增量。上游最新分支没有比 v2.13.1 多出的功能提交。
+
+本轮由三个独立审查方向完成源码比对；四项 P2 均已修复。Release 构建成功并安装到 Honor MAA-AN10，应用进程正常启动；未在手机上模拟每一种边界广播、权限错误和旧 setup 残留场景。
 
 ## 验证边界
 

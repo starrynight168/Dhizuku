@@ -27,11 +27,12 @@ class DhizukuAdminService : DeviceAdminService(), KoinComponent {
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent == null) return
+            if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
             val uid = intent.getIntExtra(Intent.EXTRA_UID, -1)
             if (uid < 0) return
             scope.launch {
                 val entity = repo.findByUID(uid) ?: return@launch
-                if (verify(entity)) return@launch
+                if (!isStale(entity)) return@launch
                 repo.delete(entity)
             }
         }
@@ -50,7 +51,7 @@ class DhizukuAdminService : DeviceAdminService(), KoinComponent {
 
     private fun registerPackageReceiver() {
         scope.launch {
-            repo.all().filter { !verify(it) }.forEach { repo.delete(it) }
+            repo.all().filter { isStale(it) }.forEach { repo.delete(it) }
         }
 
         val filter = IntentFilter().apply {
@@ -68,12 +69,8 @@ class DhizukuAdminService : DeviceAdminService(), KoinComponent {
         packageReceiverRegistered = true
     }
 
-    private fun verify(entity: AppEntity): Boolean {
-        val packageInfo = packageManager.getPackageInfoForUid(entity.uid) ?: return false
-
-        if (!entity.allowApi || entity.blocked) return false
-        if (entity.signature != packageInfo.signature) return false
-
-        return true
+    private fun isStale(entity: AppEntity): Boolean {
+        val packageInfo = packageManager.getPackageInfoForUid(entity.uid) ?: return true
+        return entity.signature != packageInfo.signature
     }
 }
