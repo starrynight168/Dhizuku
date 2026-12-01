@@ -22,6 +22,7 @@ import rikka.shizuku.Shizuku
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -233,9 +234,10 @@ class ShizukuUserService(private val context: Context) : UserService {
             return@requireShizukuPermissionGranted "failed"
         }
         val targetAccount = Account(account.name, account.type)
-        suspendCancellableCoroutine<String> { continuation ->
+        withTimeoutOrNull(30_000L) { suspendCancellableCoroutine<String> { continuation ->
             val response = object : IAccountManagerResponse.Stub() {
                 override fun onResult(value: Bundle?) {
+                    if (!continuation.isActive) return
                     val intent = value?.getParcelableCompat<android.content.Intent>("intent")
                     val status = if (intent != null) {
                         runCatching {
@@ -262,7 +264,7 @@ class ShizukuUserService(private val context: Context) : UserService {
             } catch (e: Exception) {
                 if (continuation.isActive) continuation.resumeWith(Result.failure(e))
             }
-        }
+        } } ?: "failed"
     }
 
     override suspend fun setPackageEnabled(packageName: String, enabled: Boolean, userId: Int): Boolean = requireShizukuPermissionGranted(context) {

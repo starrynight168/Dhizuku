@@ -227,6 +227,7 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
                                 override fun onServiceDisconnected(name: ComponentName) {
                                     if (continuation.isActive) {
+                                        runCatching { Shizuku.unbindUserService(args, this, true) }
                                         continuation.resumeWith(
                                             Result.failure(IllegalStateException("Shizuku command service disconnected"))
                                         )
@@ -235,6 +236,7 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
                                 override fun onBindingDied(name: ComponentName) {
                                     if (continuation.isActive) {
+                                        runCatching { Shizuku.unbindUserService(args, this, true) }
                                         continuation.resumeWith(
                                             Result.failure(IllegalStateException("Shizuku command service binding died"))
                                         )
@@ -243,6 +245,7 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
                                 override fun onNullBinding(name: ComponentName) {
                                     if (continuation.isActive) {
+                                        runCatching { Shizuku.unbindUserService(args, this, true) }
                                         continuation.resumeWith(
                                             Result.failure(IllegalStateException("Shizuku command service returned null binding"))
                                         )

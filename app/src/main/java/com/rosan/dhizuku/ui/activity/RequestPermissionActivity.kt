@@ -170,15 +170,17 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         val requestUid = uid
         val requestListener = listener
         val requestAllowed = allowApi
+        val requestSignature = signature
         CoroutineScope(Dispatchers.IO).launch {
-            val result = if (requestAllowed) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+            var result = PackageManager.PERMISSION_DENIED
             try {
                 if (requestUid != UID_ERR) {
                     val actualSignature = packageManager.getPackageInfoForUid(requestUid)?.signature
-                    if (actualSignature != null) {
+                    if (actualSignature != null && actualSignature == requestSignature) {
                         val entity = appRepo.findByUID(requestUid)
                         if (entity == null) appRepo.insert(AppEntity(uid = requestUid, signature = actualSignature, allowApi = requestAllowed))
                         else appRepo.update(entity.copy(signature = actualSignature, allowApi = requestAllowed))
+                        if (requestAllowed) result = PackageManager.PERMISSION_GRANTED
                     }
                 }
             } finally {
