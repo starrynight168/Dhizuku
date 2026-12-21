@@ -124,7 +124,7 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
                 activateViewModel.cancel()
                 result.success(null)
             }
-            "deactivateOwner" -> deactivateOwner(result)
+            "deactivateOwner" -> launch(result) { deactivateOwner() }
             "shutdown" -> {
                 result.success(null)
                 activity.window.decorView.postDelayed({
@@ -376,14 +376,19 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
         val uid = call.argument<Int>("uid") ?: error("Missing uid")
         val key = call.argument<String>("key") ?: error("Missing key")
         val value = call.argument<Boolean>("value") ?: error("Missing value")
+        if (key != "enabled" && key != "blocked") error("Unknown permission setting")
         val signature = activity.packageManager.getPackageInfoForUid(uid)?.signature ?: error("App is unavailable")
-        val entity = appRepo.findByUID(uid)
-        when (key) {
-            "enabled" -> if (entity == null) appRepo.insert(AppEntity(uid = uid, signature = signature, allowApi = value))
-            else appRepo.update(entity.copy(signature = signature, allowApi = value))
-            "blocked" -> if (entity == null) appRepo.insert(AppEntity(uid = uid, signature = signature, allowApi = false, blocked = value))
-            else appRepo.update(entity.copy(signature = signature, blocked = value, allowApi = if (value) false else entity.allowApi))
-            else -> error("Unknown permission setting")
+        appRepo.upsertByUID(uid) { entity ->
+            when (key) {
+                "enabled" -> entity?.copy(signature = signature, allowApi = value)
+                    ?: AppEntity(uid = uid, signature = signature, allowApi = value)
+                "blocked" -> entity?.copy(
+                    signature = signature,
+                    blocked = value,
+                    allowApi = if (value) false else entity.allowApi
+                ) ?: AppEntity(uid = uid, signature = signature, allowApi = false, blocked = value)
+                else -> error("Unknown permission setting")
+            }
         }
         true
     }
@@ -433,15 +438,16 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
             val parts = value.split("|", limit = 3)
             if (parts.size == 3) parts[0] to (parts[1] to parts[2]) else null
         }.toMap()
-        val enabledPackages = frozenInfo.keys.filter { packageName ->
-            isPackageConfirmedEnabled(packageName, userId)
-        }.toSet()
+        val packageStates = frozenInfo.keys.associateWith { packageName ->
+            queryPackageEnabled(packageName, userId)
+        }
+        val enabledPackages = packageStates.filterValues { it == true }.keys
         val activePackages = auths.associateBy { it.packageName }
         val rows = mutableListOf<Map<String, Any?>>()
 
         auths.forEach { auth ->
             val matchingAccounts = accounts.filter { it.type == auth.type }
-            val frozen = auth.packageName in frozenInfo && auth.packageName !in enabledPackages
+            val frozen = auth.packageName in frozenInfo && packageStates[auth.packageName] == false
             if (matchingAccounts.isNotEmpty() || frozen) {
                 rows.add(authRow(auth.userId, auth.type, auth.packageName, auth.label, frozen, iconBytes(auth.icon)))
             }
@@ -449,12 +455,13 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
         frozenInfo.forEach { (packageName, info) ->
             if (activePackages.containsKey(packageName)) return@forEach
+            val state = packageStates[packageName] ?: return@forEach
             rows.add(authRow(
                 userId,
                 info.first,
                 packageName,
                 info.second,
-                frozen = packageName !in enabledPackages,
+                frozen = !state,
                 icon = packageIconBytes(packageName)
             ))
         }
@@ -465,14 +472,14 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
         rows.sortedBy { it["label"].toString().lowercase() }
     }
 
-    private suspend fun isPackageConfirmedEnabled(packageName: String, userId: Int): Boolean = try {
-        userService.isPackageEnabled(packageName, userId) == true
+    private suspend fun queryPackageEnabled(packageName: String, userId: Int): Boolean? = try {
+        userService.isPackageEnabled(packageName, userId)
     } catch (error: CancellationException) {
         throw error
     } catch (_: NoSuchMethodError) {
-        false
+        null
     } catch (_: Exception) {
-        false
+        null
     }
 
     private fun authRow(
@@ -525,17 +532,15 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
     }
 
     @Suppress("DEPRECATION")
-    private fun deactivateOwner(result: MethodChannel.Result) {
-        runCatching {
-            val manager = activity.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            val state = DhizukuState.state
-            check(state.isOwner) { "No active owner to remove" }
-            if (state.isProfileOwner) manager.clearProfileOwner(DhizukuState.admin)
-            if (state.isDeviceOwner) manager.clearDeviceOwnerApp(activity.packageName)
-            DhizukuState.sync(activity)
-            check(!DhizukuState.state.isOwner) { "Owner removal did not complete" }
-        }.onSuccess { result.success(null) }
-            .onFailure { result.error("deactivation_failed", it.message ?: it.javaClass.simpleName, null) }
+    private suspend fun deactivateOwner() = withContext(Dispatchers.IO) {
+        val appContext = activity.applicationContext
+        val manager = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val state = DhizukuState.state
+        check(state.isOwner) { "No active owner to remove" }
+        if (state.isProfileOwner) manager.clearProfileOwner(DhizukuState.admin)
+        if (state.isDeviceOwner) manager.clearDeviceOwnerApp(appContext.packageName)
+        DhizukuState.sync(appContext)
+        check(!DhizukuState.state.isOwner) { "Owner removal did not complete" }
     }
 
     private suspend fun admins(): List<Map<String, Any?>> {

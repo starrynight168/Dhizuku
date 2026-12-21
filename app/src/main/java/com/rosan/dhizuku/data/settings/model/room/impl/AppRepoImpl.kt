@@ -2,17 +2,21 @@ package com.rosan.dhizuku.data.settings.model.room.impl
 
 import android.app.admin.DevicePolicyManager
 import android.content.Context
+import android.util.Log
 import com.rosan.dhizuku.data.settings.model.room.dao.AppDao
 import com.rosan.dhizuku.data.settings.model.room.entity.AppEntity
 import com.rosan.dhizuku.data.settings.repo.AppRepo
 import com.rosan.dhizuku.server.DhizukuState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
 class AppRepoImpl(
     private val dao: AppDao
 ) : AppRepo, KoinComponent {
+    private val writeMutex = Mutex()
     private val context by inject<Context>()
 
     private val packageManager by lazy { context.packageManager }
@@ -33,7 +37,32 @@ class AppRepoImpl(
 
     override suspend fun findByUID(uid: Int): AppEntity? = dao.findByUID(uid)
 
-    override suspend fun update(entity: AppEntity) {
+    override suspend fun update(entity: AppEntity) = writeMutex.withLock {
+        updateLocked(entity)
+    }
+
+    override suspend fun insert(entity: AppEntity) = writeMutex.withLock {
+        insertLocked(entity)
+    }
+
+    override suspend fun delete(entity: AppEntity) = writeMutex.withLock {
+        clearDelegatedScopes(entity)
+        dao.delete(entity)
+    }
+
+    override suspend fun upsertByUID(uid: Int, transform: (AppEntity?) -> AppEntity): AppEntity =
+        writeMutex.withLock {
+            val existing = dao.findByUID(uid)
+            val updated = transform(existing)
+            if (existing == null) {
+                insertLocked(updated)
+            } else {
+                updateLocked(updated)
+            }
+            updated
+        }
+
+    private suspend fun updateLocked(entity: AppEntity) {
         if (!entity.allowApi || entity.blocked) {
             clearDelegatedScopes(entity)
         }
@@ -41,28 +70,33 @@ class AppRepoImpl(
         dao.update(entity)
     }
 
-    override suspend fun insert(entity: AppEntity) {
+    private suspend fun insertLocked(entity: AppEntity) {
         entity.createdAt = System.currentTimeMillis()
         entity.modifiedAt = System.currentTimeMillis()
         dao.insert(entity)
     }
 
-    override suspend fun delete(entity: AppEntity) {
-        clearDelegatedScopes(entity)
-        dao.delete(entity)
-    }
-
     private fun clearDelegatedScopes(entity: AppEntity) {
         if (!DhizukuState.state.isOwner) return
         val packageNames = packageManager.getPackagesForUid(entity.uid) ?: emptyArray()
-        packageNames.forEach {
-            kotlin.runCatching {
+        packageNames.forEach { packageName ->
+            try {
                 devicePolicyManager.setDelegatedScopes(
                     DhizukuState.admin,
-                    it,
+                    packageName,
                     emptyList()
                 )
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Failed to clear delegated scopes for $packageName", e)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Failed to clear delegated scopes for $packageName", e)
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Failed to clear delegated scopes for $packageName", e)
             }
         }
+    }
+
+    private companion object {
+        const val TAG = "AppRepoImpl"
     }
 }

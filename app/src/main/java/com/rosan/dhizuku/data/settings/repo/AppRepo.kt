@@ -22,4 +22,6 @@ interface AppRepo {
     suspend fun insert(entity: AppEntity)
 
     suspend fun delete(entity: AppEntity)
+
+    suspend fun upsertByUID(uid: Int, transform: (AppEntity?) -> AppEntity): AppEntity
 }

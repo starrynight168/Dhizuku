@@ -2,6 +2,7 @@ package com.rosan.dhizuku
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
 
 import com.rosan.dhizuku.di.init.appModules
 import com.rosan.dhizuku.data.common.util.UserSetupCompleteBypass
@@ -19,9 +20,23 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 
 class App : Application(), KoinComponent {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        triggerPendingSetupRestore()
+    }
+
+    private val shizukuPermissionResultListener =
+        Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                triggerPendingSetupRestore()
+            }
+        }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         // MyDhizukuProvider is published before Application.onCreate() runs, so binder
@@ -40,10 +55,25 @@ class App : Application(), KoinComponent {
         super.onCreate()
         DhizukuState.sync(this)
         Sui.init(packageName)
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            repeat(3) { attempt ->
-                if (UserSetupCompleteBypass.restorePending(this@App)) return@launch
-                delay(1000L * (attempt + 1))
+        Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionResultListener)
+        appScope.launch {
+            runCatching {
+                if (!UserSetupCompleteBypass.hasPending(this@App)) return@launch
+                repeat(3) { attempt ->
+                    if (UserSetupCompleteBypass.restorePending(this@App)) return@launch
+                    delay(1000L * (attempt + 1))
+                }
+            }
+        }
+    }
+
+    private fun triggerPendingSetupRestore() {
+        appScope.launch {
+            runCatching {
+                if (UserSetupCompleteBypass.hasPending(this@App)) {
+                    UserSetupCompleteBypass.restorePending(this@App)
+                }
             }
         }
     }

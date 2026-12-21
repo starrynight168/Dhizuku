@@ -4,6 +4,7 @@ import android.app.admin.DevicePolicyManager
 import android.app.admin.IDevicePolicyManager
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.sync.Mutex
@@ -23,18 +24,27 @@ object UserSetupCompleteBypass {
     private const val COMMAND_TIMEOUT_SECONDS = 5L
     private const val MAX_OUTPUT_BYTES = 16 * 1024
 
+    fun hasPending(context: Context): Boolean = hasPendingLocked(recoveryPreferences(context))
+
     suspend fun <T> runWithTemporaryBypass(
         context: Context,
         userId: Int,
         action: suspend () -> T
     ): T = recoveryMutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return action()
+        val prefs = recoveryPreferences(context)
+        if (hasPendingLocked(prefs) && !restorePendingLocked(context)) {
+            return try {
+                action()
+            } finally {
+                restorePendingLocked(context)
+            }
+        }
         val original = shizukuExec(
             "settings", "--user", "$userId", "get", "secure", "user_setup_complete"
         )?.output?.trim()
         if (original != "1") return action()
 
-        val prefs = recoveryPreferences(context)
         if (!prefs.edit().putInt(KEY_USER_ID, userId).putString(KEY_ORIGINAL, original).commit()) {
             return action()
         }
@@ -54,11 +64,17 @@ object UserSetupCompleteBypass {
         restorePendingLocked(context)
     }
 
+    private fun hasPendingLocked(prefs: android.content.SharedPreferences): Boolean =
+        prefs.getString(KEY_ORIGINAL, null) != null
+
     private fun restorePendingLocked(context: Context): Boolean {
         val prefs = recoveryPreferences(context)
         val userId = prefs.getInt(KEY_USER_ID, -1)
         val original = prefs.getString(KEY_ORIGINAL, null)
-        if (original == null) return userId == -1
+        if (original == null) {
+            if (userId != -1) prefs.edit().clear().commit()
+            return true
+        }
         if (userId < 0 || !writeSetting(userId, original)) return false
         refreshUserSetupComplete(context, userId)
         return prefs.edit().clear().commit()
@@ -103,10 +119,15 @@ object UserSetupCompleteBypass {
     }
 
     private fun shizukuExec(vararg command: String): ShizukuProcessResult? {
-        val binder = Shizuku.getBinder()
-        if (binder == null || !binder.pingBinder() || Shizuku.isPreV11()) return null
-        val service = IShizukuService.Stub.asInterface(binder) ?: return null
-        val process = service.newProcess(command, null, null) ?: return null
+        val process = try {
+            val binder = Shizuku.getBinder()
+            if (binder == null || !binder.pingBinder() || Shizuku.isPreV11()) return null
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return null
+            val service = IShizukuService.Stub.asInterface(binder) ?: return null
+            service.newProcess(command, null, null) ?: return null
+        } catch (_: Throwable) {
+            return null
+        }
         val readers = Executors.newFixedThreadPool(3) { task ->
             Thread(task, "setup-state-command").apply { isDaemon = true }
         }

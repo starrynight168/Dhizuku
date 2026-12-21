@@ -13,6 +13,7 @@ import 'app_navigation.dart';
 import 'app_typography.dart';
 import 'appearance.dart';
 import 'glyphs.dart';
+import 'licenses_page.dart';
 import 'press_feedback.dart';
 import 'texts.dart';
 
@@ -325,7 +326,7 @@ class _CommandConsolePageState extends State<CommandConsolePage> {
     }
   }
 
-  Future<void> _saveFavorites(List<Map<String, dynamic>> favorites) async {
+  Future<bool> _saveFavorites(List<Map<String, dynamic>> favorites) async {
     final stored = favorites
         .map(
           (favorite) => <String, String>{
@@ -338,8 +339,10 @@ class _CommandConsolePageState extends State<CommandConsolePage> {
     try {
       await DhizukuApi.saveCommandFavorites(stored);
       if (mounted) setState(() => _favorites = favorites);
+      return true;
     } catch (error) {
       if (mounted) _showMessage('$error');
+      return false;
     }
   }
 
@@ -472,8 +475,8 @@ class _CommandConsolePageState extends State<CommandConsolePage> {
     } else {
       updated[index] = item;
     }
-    await _saveFavorites(updated);
-    if (mounted) _showMessage(tr(context, 'command_favorite_saved'));
+    final saved = await _saveFavorites(updated);
+    if (saved && mounted) _showMessage(tr(context, 'command_favorite_saved'));
   }
 
   Future<void> _deleteFavorite(Map<String, dynamic> favorite) async {
@@ -496,10 +499,10 @@ class _CommandConsolePageState extends State<CommandConsolePage> {
       ),
     );
     if (confirmed != true) return;
-    await _saveFavorites(
+    final saved = await _saveFavorites(
       _favorites.where((item) => item['id'] != favorite['id']).toList(),
     );
-    if (mounted) _showMessage(tr(context, 'command_favorite_deleted'));
+    if (saved && mounted) _showMessage(tr(context, 'command_favorite_deleted'));
   }
 
   Future<void> _showFavoriteActions(Map<String, dynamic> favorite) async {
@@ -1692,6 +1695,17 @@ class SettingsPage extends StatelessWidget {
                 onPressed: () => openDhizukuUrl(
                   context,
                   'https://iamr0s.github.io/Dhizuku/PRIVACY.html',
+                ),
+              ),
+              const DhizukuDivider(indent: 16, endIndent: 16),
+              DhizukuListRow(
+                leading: const GlyphIcon(DhizukuGlyphs.extension),
+                title: Text(tr(context, 'open_source_licenses')),
+                trailing: const GlyphIcon(Glyphs.chevronForward),
+                onPressed: () => Navigator.of(context).push(
+                  dhizukuPageRoute<void>(
+                    (_) => const OpenSourceLicensesPage(),
+                  ),
                 ),
               ),
             ],

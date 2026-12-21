@@ -2,9 +2,11 @@ package com.rosan.dhizuku.ui.activity
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import androidx.biometric.BiometricPrompt
 import androidx.lifecycle.lifecycleScope
 import com.rosan.dhizuku.aidl.IDhizukuRequestPermissionListener
@@ -177,9 +179,10 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
                 if (requestUid != UID_ERR) {
                     val actualSignature = packageManager.getPackageInfoForUid(requestUid)?.signature
                     if (actualSignature != null && actualSignature == requestSignature) {
-                        val entity = appRepo.findByUID(requestUid)
-                        if (entity == null) appRepo.insert(AppEntity(uid = requestUid, signature = actualSignature, allowApi = requestAllowed))
-                        else appRepo.update(entity.copy(signature = actualSignature, allowApi = requestAllowed))
+                        appRepo.upsertByUID(requestUid) { entity ->
+                            entity?.copy(signature = actualSignature, allowApi = requestAllowed)
+                                ?: AppEntity(uid = requestUid, signature = actualSignature, allowApi = requestAllowed)
+                        }
                         if (requestAllowed) result = PackageManager.PERMISSION_GRANTED
                     }
                 }
@@ -217,17 +220,49 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         val bundle = listOfNotNull(intent.extras, intent.getBundleExtra("bundle"))
             .firstOrNull { it.containsKey(DhizukuVariables.PARAM_CLIENT_UID) } ?: return false
         val callerUid = bundle.getInt(DhizukuVariables.PARAM_CLIENT_UID, UID_ERR)
-        if (callerUid == UID_ERR) return false
+        if (!verifyCallerUid(intent, callerUid)) return false
         val binder = bundle.getBinder(DhizukuVariables.PARAM_CLIENT_REQUEST_PERMISSION_BINDER) ?: return false
         val requestListener = runCatching {
             IDhizukuRequestPermissionListener.Stub.asInterface(binder)
         }.getOrNull() ?: return false
         val packageInfo = packageManager.getPackageInfoForUid(callerUid) ?: return false
+        val packageSignature = packageInfo.signature
+        if (packageSignature.isNullOrEmpty()) return false
         uid = callerUid
         requestPackageName = packageInfo.packageName
-        signature = packageInfo.signature.orEmpty()
+        signature = packageSignature
         appLabel = packageInfo.applicationInfo?.loadLabel(packageManager)?.toString() ?: requestPackageName
         listener = requestListener
         return true
+    }
+
+    private fun verifyCallerUid(intent: Intent, claimedUid: Int): Boolean {
+        if (claimedUid == UID_ERR || claimedUid < 0) return false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val launchedUid = launchedFromUid
+            if (launchedUid != Process.INVALID_UID) {
+                return launchedUid == claimedUid
+            }
+        }
+
+        val callingPkg = callingPackage
+        if (!callingPkg.isNullOrEmpty()) {
+            return isPackageOwnedByUid(callingPkg, claimedUid)
+        }
+
+        runCatching {
+            intent.removeExtra(Intent.EXTRA_REFERRER)
+            intent.removeExtra(Intent.EXTRA_REFERRER_NAME)
+        }
+        val referrerUri = referrer ?: return false
+        if (referrerUri.scheme != "android-app") return false
+        val referrerPackage = referrerUri.authority ?: return false
+        return isPackageOwnedByUid(referrerPackage, claimedUid)
+    }
+
+    private fun isPackageOwnedByUid(packageName: String, uid: Int): Boolean {
+        val packages = packageManager.getPackagesForUid(uid) ?: return false
+        return packageName in packages
     }
 }

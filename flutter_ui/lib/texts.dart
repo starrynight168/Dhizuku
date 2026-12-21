@@ -251,6 +251,13 @@ String tr(BuildContext context, String key) {
     'deactivate_text': ['确认要取消激活吗？', 'Are you sure you want to deactivate?'],
     'terms': ['服务条款', 'Terms of service'],
     'privacy': ['隐私政策', 'Privacy policy'],
+    'open_source_licenses': ['开源许可证', 'Open source licenses'],
+    'licenses_android_group': ['Android 依赖', 'Android libraries'],
+    'licenses_flutter_group': ['Flutter 依赖', 'Flutter packages'],
+    'license_count': ['{count} 条许可证', '{count} license(s)'],
+    'licenses_loading': ['正在加载许可证…', 'Loading licenses...'],
+    'licenses_empty': ['未找到许可证记录', 'No license entries found'],
+    'license_project_homepage': ['项目主页', 'Project homepage'],
     'agreement_title': ['使用前请阅读', 'Please review before continuing'],
     'agreement_text': [
       '根据相关政策规定，您需要先阅读并同意《用户条款》与《隐私政策》后才能开始使用本软件。同意后不再弹出此提示，可通过设置页点击链接可再次查看相关文件内容。',
