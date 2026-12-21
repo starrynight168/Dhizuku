@@ -69,9 +69,6 @@ class AppRepoImpl(
             normalized
         }
 
-    private fun normalizeBlockedInvariant(entity: AppEntity): AppEntity =
-        if (entity.blocked && entity.allowApi) entity.copy(allowApi = false) else entity
-
     private suspend fun updateLocked(entity: AppEntity) {
         val normalized = normalizeBlockedInvariant(entity)
         normalized.modifiedAt = System.currentTimeMillis()
@@ -109,3 +106,6 @@ class AppRepoImpl(
         const val TAG = "AppRepoImpl"
     }
 }
+
+internal fun normalizeBlockedInvariant(entity: AppEntity): AppEntity =
+    if (entity.blocked && entity.allowApi) entity.copy(allowApi = false) else entity
