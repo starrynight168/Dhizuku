@@ -3135,6 +3135,7 @@ class _ActivationPageState extends State<ActivationPage> {
           Navigator.of(context).pop();
         }
         if (cancelRequested) {
+          showDhizukuBanner(context, tr(context, 'activation_cancelled'));
           _reload();
           return;
         }

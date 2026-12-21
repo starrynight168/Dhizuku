@@ -20,14 +20,14 @@ data object DhizukuState {
 
     val admin = ComponentName(BuildConfig.APPLICATION_ID, DhizukuDAReceiver::class.java.name)
 
-    fun sync(context: Context) {
+    fun sync(context: Context, grantPermissions: Boolean = true) {
         val dpm =
             context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         state = State(
             isDeviceOwner = dpm.isDeviceOwnerApp(admin.packageName),
             isProfileOwner = dpm.isProfileOwnerApp(admin.packageName)
         )
-        if (state.isOwner) grantPermissions(context, dpm, admin)
+        if (grantPermissions && state.isOwner) grantPermissions(context, dpm, admin)
     }
 
     private fun grantPermissions(context: Context, dpm: DevicePolicyManager, admin: ComponentName) {

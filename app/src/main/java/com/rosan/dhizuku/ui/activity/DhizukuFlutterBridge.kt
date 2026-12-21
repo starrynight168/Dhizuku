@@ -75,12 +75,20 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "getInitialData" -> result.success(
-                if (activity is RequestPermissionActivity) activity.permissionInitialData() else {
-                    runCatching { DhizukuState.sync(activity) }
-                    initialData()
+            "getInitialData" -> {
+                if (activity is RequestPermissionActivity) {
+                    result.success(activity.permissionInitialData())
+                } else {
+                    launch(result) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                DhizukuState.sync(activity.applicationContext, grantPermissions = false)
+                            }
+                        }
+                        initialData()
+                    }
                 }
-            )
+            }
             "respondPermission" -> {
                 if (activity is RequestPermissionActivity) {
                     activity.respondPermission(call.argument<Boolean>("allow") == true)
@@ -584,7 +592,9 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
             while (activateViewModel.state.status is ActivateViewState.Status.Running) delay(100)
         }
         val status = activateViewModel.state.status
-        if (status !is ActivateViewState.Status.End) return
+        if (status !is ActivateViewState.Status.End) {
+            throw CancellationException("Activation cancelled")
+        }
         status.error?.let { throw it }
         withContext(Dispatchers.IO) {
             DhizukuState.sync(activity.applicationContext)

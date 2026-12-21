@@ -149,15 +149,19 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         super.finish()
     }
 
-    private fun resolvePermission(allow: Boolean, closeActivity: Boolean) {
+    private fun resolvePermission(
+        allow: Boolean,
+        closeActivity: Boolean,
+        persist: Boolean = true
+    ) {
         if (responseGiven) return
         responseGiven = true
         allowApi = allow
-        persistResponse()
+        persistResponse(persist)
         if (closeActivity) super.finish()
     }
 
-    private fun persistResponse() {
+    private fun persistResponse(persist: Boolean = true) {
         if (persisted) return
         persisted = true
         val requestUid = uid
@@ -170,12 +174,16 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
                 if (requestUid != UID_ERR) {
                     val actualSignature = packageManager.getPackageInfoForUid(requestUid)?.signature
                     if (actualSignature != null && actualSignature == requestSignature) {
-                        val saved = appRepo.upsertByUID(requestUid) { entity ->
-                            val effectiveAllow = requestAllowed && entity?.blocked != true
-                            entity?.copy(signature = actualSignature, allowApi = effectiveAllow)
-                                ?: AppEntity(uid = requestUid, signature = actualSignature, allowApi = effectiveAllow)
-                        }
-                        if (saved.allowApi && !saved.blocked) {
+                        if (persist) {
+                            val saved = appRepo.upsertByUID(requestUid) { entity ->
+                                val effectiveAllow = requestAllowed && entity?.blocked != true
+                                entity?.copy(signature = actualSignature, allowApi = effectiveAllow)
+                                    ?: AppEntity(uid = requestUid, signature = actualSignature, allowApi = effectiveAllow)
+                            }
+                            if (saved.allowApi && !saved.blocked) {
+                                result = PackageManager.PERMISSION_GRANTED
+                            }
+                        } else if (requestAllowed) {
                             result = PackageManager.PERMISSION_GRANTED
                         }
                     }
@@ -204,7 +212,7 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
                 }
             }
             if (generation == requestGeneration && !responseGiven && decision != null) {
-                resolvePermission(decision, closeActivity = true)
+                resolvePermission(decision, closeActivity = true, persist = false)
             }
         }
     }

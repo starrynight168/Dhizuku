@@ -56,7 +56,10 @@ class App : Application(), KoinComponent {
 
     override fun onCreate() {
         super.onCreate()
-        DhizukuState.sync(this)
+        DhizukuState.sync(this, grantPermissions = false)
+        appScope.launch {
+            runCatching { DhizukuState.sync(this@App) }
+        }
         Sui.init(packageName)
         Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
         Shizuku.addRequestPermissionResultListener(shizukuPermissionResultListener)
