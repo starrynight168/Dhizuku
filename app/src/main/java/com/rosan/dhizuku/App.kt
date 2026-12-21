@@ -3,6 +3,7 @@ package com.rosan.dhizuku
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 
 import com.rosan.dhizuku.di.init.appModules
 import com.rosan.dhizuku.data.common.util.UserSetupCompleteBypass
@@ -19,21 +20,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 
 class App : Application(), KoinComponent {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val restoreTriggerMutex = Mutex()
 
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
-        triggerPendingSetupRestore()
+        triggerPendingSetupRestore("shizuku_binder_received")
     }
 
     private val shizukuPermissionResultListener =
         Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                triggerPendingSetupRestore()
+                triggerPendingSetupRestore("shizuku_permission_granted")
             }
         }
 
@@ -57,24 +60,35 @@ class App : Application(), KoinComponent {
         Sui.init(packageName)
         Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener)
         Shizuku.addRequestPermissionResultListener(shizukuPermissionResultListener)
+        triggerPendingSetupRestore("app_startup")
+    }
+
+    private fun triggerPendingSetupRestore(trigger: String) {
         appScope.launch {
-            runCatching {
+            if (!restoreTriggerMutex.tryLock()) return@launch
+            try {
                 if (!UserSetupCompleteBypass.hasPending(this@App)) return@launch
-                repeat(3) { attempt ->
-                    if (UserSetupCompleteBypass.restorePending(this@App)) return@launch
-                    delay(1000L * (attempt + 1))
+                repeat(RESTORE_MAX_ATTEMPTS) { attempt ->
+                    val restored = runCatching {
+                        UserSetupCompleteBypass.restorePending(this@App)
+                    }.getOrElse { error ->
+                        Log.w(TAG, "Setup restore attempt ${attempt + 1} failed ($trigger)", error)
+                        false
+                    }
+                    if (restored) return@launch
+                    if (attempt + 1 < RESTORE_MAX_ATTEMPTS) {
+                        delay(1000L * (attempt + 1))
+                    }
                 }
+                Log.w(TAG, "Pending user_setup_complete restore did not finish after $RESTORE_MAX_ATTEMPTS attempts ($trigger)")
+            } finally {
+                restoreTriggerMutex.unlock()
             }
         }
     }
 
-    private fun triggerPendingSetupRestore() {
-        appScope.launch {
-            runCatching {
-                if (UserSetupCompleteBypass.hasPending(this@App)) {
-                    UserSetupCompleteBypass.restorePending(this@App)
-                }
-            }
-        }
+    private companion object {
+        const val TAG = "DhizukuApp"
+        const val RESTORE_MAX_ATTEMPTS = 3
     }
 }

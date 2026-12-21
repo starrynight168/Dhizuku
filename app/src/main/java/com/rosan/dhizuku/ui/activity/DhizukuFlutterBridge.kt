@@ -380,8 +380,10 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
         val signature = activity.packageManager.getPackageInfoForUid(uid)?.signature ?: error("App is unavailable")
         appRepo.upsertByUID(uid) { entity ->
             when (key) {
-                "enabled" -> entity?.copy(signature = signature, allowApi = value)
-                    ?: AppEntity(uid = uid, signature = signature, allowApi = value)
+                "enabled" -> entity?.copy(
+                    signature = signature,
+                    allowApi = if (entity.blocked) false else value
+                ) ?: AppEntity(uid = uid, signature = signature, allowApi = value)
                 "blocked" -> entity?.copy(
                     signature = signature,
                     blocked = value,
@@ -455,13 +457,13 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
         frozenInfo.forEach { (packageName, info) ->
             if (activePackages.containsKey(packageName)) return@forEach
-            val state = packageStates[packageName] ?: return@forEach
+            val state = packageStates[packageName]
             rows.add(authRow(
                 userId,
                 info.first,
                 packageName,
                 info.second,
-                frozen = !state,
+                frozen = state != true,
                 icon = packageIconBytes(packageName)
             ))
         }
@@ -533,14 +535,21 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
 
     @Suppress("DEPRECATION")
     private suspend fun deactivateOwner() = withContext(Dispatchers.IO) {
-        val appContext = activity.applicationContext
-        val manager = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val state = DhizukuState.state
-        check(state.isOwner) { "No active owner to remove" }
-        if (state.isProfileOwner) manager.clearProfileOwner(DhizukuState.admin)
-        if (state.isDeviceOwner) manager.clearDeviceOwnerApp(appContext.packageName)
-        DhizukuState.sync(appContext)
-        check(!DhizukuState.state.isOwner) { "Owner removal did not complete" }
+        if (!deactivateMutex.tryLock()) {
+            error("Deactivation is already in progress")
+        }
+        try {
+            val appContext = activity.applicationContext
+            val manager = appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val state = DhizukuState.state
+            check(state.isOwner) { "No active owner to remove" }
+            if (state.isProfileOwner) manager.clearProfileOwner(DhizukuState.admin)
+            if (state.isDeviceOwner) manager.clearDeviceOwnerApp(appContext.packageName)
+            DhizukuState.sync(appContext)
+            check(!DhizukuState.state.isOwner) { "Owner removal did not complete" }
+        } finally {
+            deactivateMutex.unlock()
+        }
     }
 
     private suspend fun admins(): List<Map<String, Any?>> {
@@ -601,6 +610,7 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
         const val CHANNEL = "com.rosan.dhizuku/bridge"
         private const val COMMAND_BIND_TIMEOUT_MS = 15_000L
         private val frozenPackagesMutex = Mutex()
+        private val deactivateMutex = Mutex()
     }
 }
 

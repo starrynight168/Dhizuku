@@ -1084,15 +1084,24 @@ class _AppManagementPageState extends State<AppManagementPage> {
     final operation = '${app['uid']}:$key';
     if (_pendingChanges.contains(operation)) return;
     final previous = app[key] == true;
+    final previousEnabled = app['enabled'] == true;
     setState(() {
       _pendingChanges.add(operation);
       app[key] = value;
+      if (key == 'blocked' && value) {
+        app['enabled'] = false;
+      }
     });
     try {
       await DhizukuApi.setAppPermission(app['uid'] as int, key, value);
     } catch (error) {
       if (mounted) {
-        setState(() => app[key] = previous);
+        setState(() {
+          app[key] = previous;
+          if (key == 'blocked' && value) {
+            app['enabled'] = previousEnabled;
+          }
+        });
         widget.onError(error);
       }
     } finally {

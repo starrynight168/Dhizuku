@@ -59,7 +59,8 @@
             android:name=".ui.activity.RequestPermissionActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleInstance"
+            android:launchMode="standard"
+            android:taskAffinity=""
             android:theme="@style/Theme.Dhizuku.Translucent">
             <intent-filter>
                 <action android:name="${applicationId}.action.request.permission" />
@@ -123,6 +124,7 @@
 
         <receiver
             android:name=".server.DhizukuDAReceiver"
+            android:description="@string/enable_dhizuku"
             android:exported="true"
             android:permission="android.permission.BIND_DEVICE_ADMIN">
             <meta-data

@@ -46,34 +46,47 @@ class AppRepoImpl(
     }
 
     override suspend fun delete(entity: AppEntity) = writeMutex.withLock {
-        clearDelegatedScopes(entity)
         dao.delete(entity)
+        clearDelegatedScopes(entity)
     }
 
     override suspend fun upsertByUID(uid: Int, transform: (AppEntity?) -> AppEntity): AppEntity =
         writeMutex.withLock {
             val existing = dao.findByUID(uid)
-            val updated = transform(existing)
+            val transformed = transform(existing)
+            val normalized = normalizeBlockedInvariant(
+                if (existing != null) {
+                    transformed.copy(id = existing.id, createdAt = existing.createdAt)
+                } else {
+                    transformed
+                }
+            )
             if (existing == null) {
-                insertLocked(updated)
+                insertLocked(normalized)
             } else {
-                updateLocked(updated)
+                updateLocked(normalized)
             }
-            updated
+            normalized
         }
 
+    private fun normalizeBlockedInvariant(entity: AppEntity): AppEntity =
+        if (entity.blocked && entity.allowApi) entity.copy(allowApi = false) else entity
+
     private suspend fun updateLocked(entity: AppEntity) {
-        if (!entity.allowApi || entity.blocked) {
-            clearDelegatedScopes(entity)
+        val normalized = normalizeBlockedInvariant(entity)
+        normalized.modifiedAt = System.currentTimeMillis()
+        dao.update(normalized)
+        if (!normalized.allowApi || normalized.blocked) {
+            clearDelegatedScopes(normalized)
         }
-        entity.modifiedAt = System.currentTimeMillis()
-        dao.update(entity)
     }
 
     private suspend fun insertLocked(entity: AppEntity) {
-        entity.createdAt = System.currentTimeMillis()
-        entity.modifiedAt = System.currentTimeMillis()
-        dao.insert(entity)
+        val normalized = normalizeBlockedInvariant(entity)
+        val now = System.currentTimeMillis()
+        normalized.createdAt = now
+        normalized.modifiedAt = now
+        dao.insert(normalized)
     }
 
     private fun clearDelegatedScopes(entity: AppEntity) {
@@ -86,11 +99,7 @@ class AppRepoImpl(
                     packageName,
                     emptyList()
                 )
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Failed to clear delegated scopes for $packageName", e)
-            } catch (e: IllegalArgumentException) {
-                Log.w(TAG, "Failed to clear delegated scopes for $packageName", e)
-            } catch (e: IllegalStateException) {
+            } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear delegated scopes for $packageName", e)
             }
         }

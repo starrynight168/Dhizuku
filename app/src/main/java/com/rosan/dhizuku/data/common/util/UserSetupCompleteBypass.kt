@@ -96,24 +96,17 @@ object UserSetupCompleteBypass {
             val serviceField = manager.javaClass.getDeclaredField("mService").also {
                 it.isAccessible = true
             }
-            val originalService = serviceField.get(manager) as android.os.IInterface
+            val originalService = serviceField.get(manager) as? android.os.IInterface ?: return@runCatching
             val wrapped = IDevicePolicyManager.Stub.asInterface(
                 ShizukuBinderWrapper(originalService.asBinder())
             )
-            serviceField.set(manager, wrapped)
-            try {
-                val method = runCatching {
-                    manager.javaClass.getDeclaredMethod("forceUpdateUserSetupComplete", Int::class.javaPrimitiveType)
-                        .also { it.isAccessible = true }
-                        .invoke(manager, userId)
-                }
-                if (method.isFailure) {
-                    manager.javaClass.getDeclaredMethod("forceUpdateUserSetupComplete")
-                        .also { it.isAccessible = true }
-                        .invoke(manager)
-                }
-            } finally {
-                serviceField.set(manager, originalService)
+            val withUserId = runCatching {
+                wrapped.javaClass.getMethod("forceUpdateUserSetupComplete", Int::class.javaPrimitiveType)
+                    .invoke(wrapped, userId)
+            }
+            if (withUserId.isFailure) {
+                wrapped.javaClass.getMethod("forceUpdateUserSetupComplete")
+                    .invoke(wrapped)
             }
         }
     }
@@ -133,6 +126,7 @@ object UserSetupCompleteBypass {
         }
         var completed = false
         try {
+            runCatching { process.outputStream?.close() }
             val output = readers.submit<String> { process.inputStream.readAllText() }
             val error = readers.submit<String> { process.errorStream.readAllText() }
             val exitCode = readers.submit<Int> { process.waitFor() }

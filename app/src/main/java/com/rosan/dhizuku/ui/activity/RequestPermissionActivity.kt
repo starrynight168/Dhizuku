@@ -21,6 +21,7 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
@@ -35,6 +36,7 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
 
     private val appRepo by inject<AppRepo>()
     private val settingsRepo by inject<SettingsRepo>()
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var uid = UID_ERR
     private var signature = ""
     private var requestPackageName = ""
@@ -56,32 +58,29 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val validRequest = registerAppEntity(intent)
+        val parsed = parseAndVerifyRequest(intent, isNewIntent = false)
         super.onCreate(savedInstanceState)
-        if (!validRequest) {
+        if (parsed == null) {
             respondPermission(false)
             return
         }
+        applyParsedRequest(parsed)
         evaluateRequest()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val parsed = parseAndVerifyRequest(intent, isNewIntent = true)
+        if (parsed == null) {
+            return
+        }
         setIntent(intent)
         cancelAuthentication()
         if (!responseGiven) resolvePermission(false, closeActivity = false)
         responseGiven = false
         persisted = false
         requestGeneration++
-        if (!registerAppEntity(intent)) {
-            uid = UID_ERR
-            signature = ""
-            requestPackageName = ""
-            appLabel = ""
-            listener = null
-            respondPermission(false)
-            return
-        }
+        applyParsedRequest(parsed)
         flutterBridge?.notifyPermissionRequest(permissionInitialData())
         evaluateRequest()
     }
@@ -173,17 +172,20 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         val requestListener = listener
         val requestAllowed = allowApi
         val requestSignature = signature
-        CoroutineScope(Dispatchers.IO).launch {
+        persistScope.launch {
             var result = PackageManager.PERMISSION_DENIED
             try {
                 if (requestUid != UID_ERR) {
                     val actualSignature = packageManager.getPackageInfoForUid(requestUid)?.signature
                     if (actualSignature != null && actualSignature == requestSignature) {
-                        appRepo.upsertByUID(requestUid) { entity ->
-                            entity?.copy(signature = actualSignature, allowApi = requestAllowed)
-                                ?: AppEntity(uid = requestUid, signature = actualSignature, allowApi = requestAllowed)
+                        val saved = appRepo.upsertByUID(requestUid) { entity ->
+                            val effectiveAllow = requestAllowed && entity?.blocked != true
+                            entity?.copy(signature = actualSignature, allowApi = effectiveAllow)
+                                ?: AppEntity(uid = requestUid, signature = actualSignature, allowApi = effectiveAllow)
                         }
-                        if (requestAllowed) result = PackageManager.PERMISSION_GRANTED
+                        if (saved.allowApi && !saved.blocked) {
+                            result = PackageManager.PERMISSION_GRANTED
+                        }
                     }
                 }
             } finally {
@@ -215,29 +217,72 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         }
     }
 
-    private fun registerAppEntity(intent: Intent?): Boolean {
-        if (intent == null) return false
-        val bundle = listOfNotNull(intent.extras, intent.getBundleExtra("bundle"))
-            .firstOrNull { it.containsKey(DhizukuVariables.PARAM_CLIENT_UID) } ?: return false
-        val callerUid = bundle.getInt(DhizukuVariables.PARAM_CLIENT_UID, UID_ERR)
-        if (!verifyCallerUid(intent, callerUid)) return false
-        val binder = bundle.getBinder(DhizukuVariables.PARAM_CLIENT_REQUEST_PERMISSION_BINDER) ?: return false
-        val requestListener = runCatching {
-            IDhizukuRequestPermissionListener.Stub.asInterface(binder)
-        }.getOrNull() ?: return false
-        val packageInfo = packageManager.getPackageInfoForUid(callerUid) ?: return false
-        val packageSignature = packageInfo.signature
-        if (packageSignature.isNullOrEmpty()) return false
-        uid = callerUid
-        requestPackageName = packageInfo.packageName
-        signature = packageSignature
-        appLabel = packageInfo.applicationInfo?.loadLabel(packageManager)?.toString() ?: requestPackageName
-        listener = requestListener
-        return true
+    private data class ParsedRequest(
+        val uid: Int,
+        val packageName: String,
+        val signature: String,
+        val appLabel: String,
+        val listener: IDhizukuRequestPermissionListener
+    )
+
+    private fun applyParsedRequest(parsed: ParsedRequest) {
+        uid = parsed.uid
+        requestPackageName = parsed.packageName
+        signature = parsed.signature
+        appLabel = parsed.appLabel
+        listener = parsed.listener
     }
 
-    private fun verifyCallerUid(intent: Intent, claimedUid: Int): Boolean {
+    private fun denyDetachedListener(requestListener: IDhizukuRequestPermissionListener?) {
+        if (requestListener == null) return
+        persistScope.launch {
+            runCatching { requestListener.onRequestPermission(PackageManager.PERMISSION_DENIED) }
+        }
+    }
+
+    private fun parseAndVerifyRequest(intent: Intent?, isNewIntent: Boolean): ParsedRequest? {
+        if (intent == null) return null
+        val bundle = listOfNotNull(intent.extras, intent.getBundleExtra("bundle"))
+            .firstOrNull { it.containsKey(DhizukuVariables.PARAM_CLIENT_UID) } ?: return null
+        val binder = bundle.getBinder(DhizukuVariables.PARAM_CLIENT_REQUEST_PERMISSION_BINDER)
+        val requestListener = binder?.let {
+            runCatching { IDhizukuRequestPermissionListener.Stub.asInterface(it) }.getOrNull()
+        }
+        val callerUid = bundle.getInt(DhizukuVariables.PARAM_CLIENT_UID, UID_ERR)
+        if (requestListener == null || !verifyCallerUid(intent, callerUid, isNewIntent)) {
+            denyDetachedListener(requestListener)
+            return null
+        }
+        val packageInfo = packageManager.getPackageInfoForUid(callerUid)
+        val packageSignature = packageInfo?.signature
+        if (packageInfo == null || packageSignature.isNullOrEmpty()) {
+            denyDetachedListener(requestListener)
+            return null
+        }
+        val label = packageInfo.applicationInfo?.loadLabel(packageManager)?.toString()
+            ?: packageInfo.packageName
+        return ParsedRequest(
+            uid = callerUid,
+            packageName = packageInfo.packageName,
+            signature = packageSignature,
+            appLabel = label,
+            listener = requestListener
+        )
+    }
+
+    private fun verifyCallerUid(intent: Intent, claimedUid: Int, isNewIntent: Boolean): Boolean {
         if (claimedUid == UID_ERR || claimedUid < 0) return false
+
+        // On onNewIntent, Activity.launchedFromUid and Activity.referrer still reflect the
+        // initial launcher rather than the new intent sender. Only accept onNewIntent if the
+        // current activity was already verified for the same UID or callingPackage matches.
+        if (isNewIntent) {
+            val callingPkg = callingPackage
+            if (!callingPkg.isNullOrEmpty()) {
+                return isPackageOwnedByUid(callingPkg, claimedUid)
+            }
+            return uid != UID_ERR && claimedUid == uid
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val launchedUid = launchedFromUid

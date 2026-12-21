@@ -19,10 +19,22 @@ class CommandUserService : ICommandUserService.Stub() {
             val stderrFuture = readers.submit<String> { process.errorStream.readLimited(MAX_STREAM_CHARS) }
             val completed = process.waitFor(60, TimeUnit.SECONDS)
             if (!completed) process.destroyForcibly()
-            val stdout = stdoutFuture.awaitOutput()
-            val stderr = if (completed) stderrFuture.awaitOutput() else "Command timed out after 60 seconds"
+            val stdoutResult = stdoutFuture.awaitOutput("stdout")
+            val stderrResult = if (completed) {
+                stderrFuture.awaitOutput("stderr")
+            } else {
+                StreamReadResult("Command timed out after 60 seconds", null)
+            }
+            val stderrCombined = buildString {
+                if (stderrResult.text.isNotEmpty()) append(stderrResult.text)
+                val readNotes = listOfNotNull(stdoutResult.warning, stderrResult.warning)
+                if (readNotes.isNotEmpty()) {
+                    if (isNotEmpty()) append('\n')
+                    append(readNotes.joinToString("\n"))
+                }
+            }
             val exitCode = if (completed) process.exitValue() else 124
-            return encodeResult(stdout, stderr, exitCode)
+            return encodeResult(stdoutResult.text, stderrCombined, exitCode)
         } finally {
             process.destroy()
             readers.shutdownNow()
@@ -33,9 +45,16 @@ class CommandUserService : ICommandUserService.Stub() {
         Process.killProcess(Process.myPid())
     }
 
-    private fun Future<String>.awaitOutput(): String = runCatching {
-        get(5, TimeUnit.SECONDS)
-    }.getOrDefault("")
+    private data class StreamReadResult(val text: String, val warning: String?)
+
+    private fun Future<String>.awaitOutput(streamName: String): StreamReadResult = try {
+        StreamReadResult(get(5, TimeUnit.SECONDS), null)
+    } catch (error: Throwable) {
+        StreamReadResult(
+            "",
+            "[output incomplete: failed to read $streamName (${error.javaClass.simpleName})]"
+        )
+    }
 
     private fun encodeResult(stdout: String, stderr: String, exitCode: Int): String {
         val initial = buildResultJson(stdout, stderr, exitCode)

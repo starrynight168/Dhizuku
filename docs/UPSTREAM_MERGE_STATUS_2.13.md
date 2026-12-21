@@ -8,7 +8,7 @@
 - 核心移植已提交并推送至 `origin/main`。
 - `89d12fd`：Dhizuku API 与 Shizuku 命令流程安全/稳定性加固。
 - `078e58b`：Shizuku 激活恢复与授权前身份验证。
-- `v2.14.0` 发布标签指向 `078e58b`；当前 `main` / `origin/main` 为 `89688d0`。原始记录已提交，本轮复核补充尚未提交。
+- `v2.14.0` 发布标签指向 `078e58b`；当前 `main` / `origin/main` 已推进至 `923e093`（本地含后续安全与稳定性加固改动）。
 - 本次复核的上游标签目标：`v2.13.0`=`d388b18`，`v2.13.1`=`aae5b6b`。
 
 ## 已移植或已有等价实现
@@ -50,9 +50,9 @@
 | AGP `9.4.1 → 9.5.3`、Kotlin `2.4.20 → 2.4.21`、Compose 版本更新 | 暂不采用；fork 页面已改用 Flutter/Prism，Compose 工具链升级不带来当前功能收益，需单独做构建兼容验证。 |
 | 上游降低 `minSdk 26 → 23` 并加入 core library desugaring | 不采用；当前 fork 使用 API 26+ 的 `DeviceAdminService`。降低最低版本需要替换该架构。 |
 | v2.13.1 版本号、Fastlane/商店 changelog | 不照搬；fork 使用独立的 `2.14.0` 版本线和发布说明。 |
-| `TERMS.md` 格式调整 | 未同步；仅文档格式，不影响运行行为。 |
+| `TERMS.md` 调整与新增风险条款 | 未同步；上游除排版外还新增 §7 锁屏凭据锁死风险与 §8 激活时用户移除风险，不影响运行行为，后续按需同步文案。 |
 | Compose 管理列表/设置页重构、ClickableSpan 链接组件 | 未照搬；属于上游 Compose UI。 |
-| 开源许可证页（`636268a`） | 未移植；原实现依赖 Compose。对依赖许可证透明度有实际价值，可按 Flutter/Prism 单独实现；不影响现有功能。 |
+| 开源许可证页（`636268a`） | 已于 `923e093` 按 Flutter/Prism 风格独立实现（见 `flutter_ui/lib/licenses_page.dart`），不再属于未移植项。 |
 | 在打开设置页时要求生物识别 | Fork 未复用“授权前验证身份”开关锁设置页；该开关目前只保护待人工批准的 Dhizuku API 授权，符合其名称和原需求。若需要本地设置页保护，应新增独立选项。 |
 | `DaemonService` 常驻通知隐藏/通知内容设置 | 不适用；fork 已采用系统绑定的 `DeviceAdminService`，移除了对应的常驻 Daemon 通知方案。 |
 | 上游 `build.yml` / `release.yml` 产物命名调整 | 不适用；fork 使用自有 Flutter 构建工作流。 |
@@ -97,7 +97,7 @@ fork 自有 v2.13.0 已有用户/账户管理与一键冻结；2.14 的新增是
 
 - 上次基线：`v2.13.0`（`d388b18`）
 - 本次正式版：`v2.13.1`（`aae5b6b`）；上游 `main`（`9dde1f2`）中 `v2.13.1` 之后的 18 个未发布提交单独观察，不计入正式版移植完成度。
-- 本地审查基线：`09829e4`（当前含 Phase 2 未提交修复）
+- 本地审查基线：`923e093`（含后续多进程复核加固修复）
 - 已完成移植基线：`v2.13.1`（`aae5b6b`，核心安全与功能已对齐，差异项见下表）
 
 | 上游功能或差异项 | 状态 | 本地位置 | 结论或跳过原因 |
@@ -113,7 +113,7 @@ fork 自有 v2.13.0 已有用户/账户管理与一键冻结；2.14 的新增是
 | 开源许可证浏览页面 | 已移植 | `flutter_ui/lib/licenses_page.dart`、`flutter_ui/lib/pages.dart` | 已按 Flutter/Prism 风格实现，覆盖 Android 依赖与 Flutter `LicenseRegistry` 依赖 |
 | 多语言界面（32 locale） | 有意跳过 | `flutter_ui/`、`app/src/main/res/` | 当前仅维护中英文；后续按需扩展 |
 | 守护通知隐藏开关 / Compose UI / 拨号彩蛋 | 不适用 / 有意跳过 | `DhizukuAdminService.kt`、`flutter_ui/` | 已由无通知 `DeviceAdminService` 与 Flutter Prism 替代；拨号彩蛋不引入 |
-| Gradle / Kotlin / KSP 升级 | 待处理 | `gradle/`、`app/build.gradle.kts` | 作为独立构建维护任务单独评估验证 |
+| Gradle / AGP / Kotlin / KSP / NDK 升级 | 暂缓 | `gradle/`、`app/build.gradle.kts` | 作为独立构建维护任务单独评估验证（含 Gradle `9.8.0→9.9.2`、AGP `9.4.1→9.5.3`、Kotlin `2.4.20→2.4.21`、KSP `2.3.12→2.3.14`、NDK `28.2→29.0`、CI Java `21→25`） |
 
 ### 上游未发布提交观察（`aae5b6b..9dde1f2`）
 
@@ -131,6 +131,12 @@ fork 自有 v2.13.0 已有用户/账户管理与一键冻结；2.14 的新增是
 - **P1 · 收藏保存/删除失败反馈**（`flutter_ui/lib/pages.dart`）：`_saveFavorites` 返回 `Future<bool>`，失败时不再覆盖提示成功。
 - **P2 · 账号验证器查询失败误判冻结**（`DhizukuFlutterBridge.kt`）：改为三态 `Boolean?` 查询，查询失败（`null`）时不误标冻结。
 - **P2 · 异常捕获过宽**（`AppRepoImpl.kt`）：`clearDelegatedScopes` 收窄为捕获特定运行时异常并记录警告日志。
+
+- **P1 · 授权页复用身份校验与未赋值回调**（`RequestPermissionActivity.kt`、`AndroidManifest.xml`）：`RequestPermissionActivity` 改为 `launchMode="standard"` + 独立 `taskAffinity=""`，并在 `onNewIntent` 校验前不取消原请求、拒绝时及时回调新请求的 `listener`；在写入锁内强制 `blocked => allowApi=false` 避免并发授权与封禁失步。
+- **P1 · 权限落库与代理作用域清理顺序**（`AppRepoImpl.kt`）：在 `writeMutex` 内统一强制 `blocked => allowApi=false` 与保留 `existing.id/createdAt`；先执行 `dao.update`/`dao.delete` 再清理 `clearDelegatedScopes` 并捕获 `Exception` 记录警告。
+- **P1 · 避免篡改共享 `DevicePolicyManager.mService`**（`UserSetupCompleteBypass.kt`）：直接反射调用包装后的 `IDevicePolicyManager` 实例，并主动关闭 `process.outputStream`。
+- **P1 · Shizuku 事件恢复重试与日志**（`App.kt`）：启动与 Shizuku 事件触发统一走带 `Mutex` 去重与 3 次退避重试的 `triggerPendingSetupRestore`，失败时记录 `Log.w`。
+- **P2 · 命令输出读取失败提示、停用互斥、冻结状态保留、前端状态同步与许可证页加固**（`CommandUserService.kt`、`DhizukuFlutterBridge.kt`、`pages.dart`、`licenses_page.dart`、`AndroidManifest.xml`）：输出流超时/异常在 `stderr` 明确标注；`deactivateOwner` 增加 `deactivateMutex` 防重复并发；非活跃冻结项查询返回 `null` 时保留展示；前端拉黑同步清除 `enabled`；许可证页增加 `try/catch` 与搜索框；补回 `DhizukuDAReceiver` 的 `android:description`。
 
 ### 验证
 
