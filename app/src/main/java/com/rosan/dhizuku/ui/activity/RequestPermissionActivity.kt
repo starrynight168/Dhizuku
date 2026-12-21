@@ -79,7 +79,7 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
 
     override fun onPause() {
         super.onPause()
-        if (!authenticating) respondPermission(false)
+        if (!authenticating) resolvePermission(false, closeActivity = true, persist = false)
     }
 
     fun permissionInitialData(): Map<String, Any?> = mapOf(
@@ -145,7 +145,7 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
             responseGiven = true
             allowApi = false
         }
-        persistResponse()
+        persistResponse(persist = false)
         super.finish()
     }
 
