@@ -58,7 +58,7 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val parsed = parseAndVerifyRequest(intent, isNewIntent = false)
+        val parsed = parseAndVerifyRequest(intent)
         super.onCreate(savedInstanceState)
         if (parsed == null) {
             respondPermission(false)
@@ -70,19 +70,11 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val parsed = parseAndVerifyRequest(intent, isNewIntent = true)
-        if (parsed == null) {
-            return
-        }
-        setIntent(intent)
-        cancelAuthentication()
-        if (!responseGiven) resolvePermission(false, closeActivity = false)
-        responseGiven = false
-        persisted = false
-        requestGeneration++
-        applyParsedRequest(parsed)
-        flutterBridge?.notifyPermissionRequest(permissionInitialData())
-        evaluateRequest()
+        val listener = runCatching {
+            requestBundle(intent)?.getBinder(DhizukuVariables.PARAM_CLIENT_REQUEST_PERMISSION_BINDER)
+                ?.let { IDhizukuRequestPermissionListener.Stub.asInterface(it) }
+        }.getOrNull()
+        denyDetachedListener(listener)
     }
 
     override fun onPause() {
@@ -240,16 +232,19 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         }
     }
 
-    private fun parseAndVerifyRequest(intent: Intent?, isNewIntent: Boolean): ParsedRequest? {
+    private fun requestBundle(intent: Intent): Bundle? =
+        listOfNotNull(intent.extras, intent.getBundleExtra("bundle"))
+            .firstOrNull { it.containsKey(DhizukuVariables.PARAM_CLIENT_UID) }
+
+    private fun parseAndVerifyRequest(intent: Intent?): ParsedRequest? {
         if (intent == null) return null
-        val bundle = listOfNotNull(intent.extras, intent.getBundleExtra("bundle"))
-            .firstOrNull { it.containsKey(DhizukuVariables.PARAM_CLIENT_UID) } ?: return null
+        val bundle = requestBundle(intent) ?: return null
         val binder = bundle.getBinder(DhizukuVariables.PARAM_CLIENT_REQUEST_PERMISSION_BINDER)
         val requestListener = binder?.let {
             runCatching { IDhizukuRequestPermissionListener.Stub.asInterface(it) }.getOrNull()
         }
         val callerUid = bundle.getInt(DhizukuVariables.PARAM_CLIENT_UID, UID_ERR)
-        if (requestListener == null || !verifyCallerUid(intent, callerUid, isNewIntent)) {
+        if (requestListener == null || !verifyCallerUid(callerUid)) {
             denyDetachedListener(requestListener)
             return null
         }
@@ -270,19 +265,8 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
         )
     }
 
-    private fun verifyCallerUid(intent: Intent, claimedUid: Int, isNewIntent: Boolean): Boolean {
+    private fun verifyCallerUid(claimedUid: Int): Boolean {
         if (claimedUid == UID_ERR || claimedUid < 0) return false
-
-        // On onNewIntent, Activity.launchedFromUid and Activity.referrer still reflect the
-        // initial launcher rather than the new intent sender. Only accept onNewIntent if the
-        // current activity was already verified for the same UID or callingPackage matches.
-        if (isNewIntent) {
-            val callingPkg = callingPackage
-            if (!callingPkg.isNullOrEmpty()) {
-                return isPackageOwnedByUid(callingPkg, claimedUid)
-            }
-            return uid != UID_ERR && claimedUid == uid
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val launchedUid = launchedFromUid
@@ -291,19 +275,14 @@ class RequestPermissionActivity : FlutterFragmentActivity(), KoinComponent {
             }
         }
 
-        val callingPkg = callingPackage
-        if (!callingPkg.isNullOrEmpty()) {
-            return isPackageOwnedByUid(callingPkg, claimedUid)
-        }
-
-        runCatching {
-            intent.removeExtra(Intent.EXTRA_REFERRER)
-            intent.removeExtra(Intent.EXTRA_REFERRER_NAME)
-        }
-        val referrerUri = referrer ?: return false
-        if (referrerUri.scheme != "android-app") return false
-        val referrerPackage = referrerUri.authority ?: return false
-        return isPackageOwnedByUid(referrerPackage, claimedUid)
+        // The SDK launches without sharing identity. Read the framework's launch
+        // package directly so caller-controlled referrer extras cannot override it.
+        val launchPackage = runCatching {
+            android.app.Activity::class.java.getDeclaredField("mReferrer").apply {
+                isAccessible = true
+            }.get(this) as? String
+        }.getOrNull() ?: return false
+        return isPackageOwnedByUid(launchPackage, claimedUid)
     }
 
     private fun isPackageOwnedByUid(packageName: String, uid: Int): Boolean {

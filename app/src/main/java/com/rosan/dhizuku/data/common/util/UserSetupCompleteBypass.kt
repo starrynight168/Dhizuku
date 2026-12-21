@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import moe.shizuku.server.IShizukuService
@@ -33,12 +34,8 @@ object UserSetupCompleteBypass {
     ): T = recoveryMutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return action()
         val prefs = recoveryPreferences(context)
-        if (hasPendingLocked(prefs) && !restorePendingLocked(context)) {
-            return try {
-                action()
-            } finally {
-                restorePendingLocked(context)
-            }
+        if (hasPendingLocked(prefs)) {
+            check(restorePendingLocked(context)) { "Previous setup state could not be restored" }
         }
         val original = shizukuExec(
             "settings", "--user", "$userId", "get", "secure", "user_setup_complete"
@@ -49,10 +46,13 @@ object UserSetupCompleteBypass {
             return action()
         }
         if (!writeSetting(userId, "0")) {
-            restorePendingLocked(context)
+            check(restorePendingLocked(context)) { "Setup state could not be restored" }
             return action()
         }
-        refreshUserSetupComplete(context, userId)
+        if (!refreshUserSetupComplete(context, userId)) {
+            check(restorePendingLocked(context)) { "Setup state could not be restored" }
+            return action()
+        }
         return try {
             action()
         } finally {
@@ -90,26 +90,30 @@ object UserSetupCompleteBypass {
         )?.code == 0
 
     @SuppressLint("BlockedPrivateApi")
-    private fun refreshUserSetupComplete(context: Context, userId: Int) {
+    private fun refreshUserSetupComplete(context: Context, userId: Int): Boolean =
         runCatching {
             val manager = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             val serviceField = manager.javaClass.getDeclaredField("mService").also {
                 it.isAccessible = true
             }
-            val originalService = serviceField.get(manager) as? android.os.IInterface ?: return@runCatching
+            val originalService = serviceField.get(manager) as? android.os.IInterface
+                ?: return@runCatching false
             val wrapped = IDevicePolicyManager.Stub.asInterface(
                 ShizukuBinderWrapper(originalService.asBinder())
             )
-            val withUserId = runCatching {
-                wrapped.javaClass.getMethod("forceUpdateUserSetupComplete", Int::class.javaPrimitiveType)
-                    .invoke(wrapped, userId)
+            val method = try {
+                IDevicePolicyManager::class.java.getMethod(
+                    "forceUpdateUserSetupComplete", Int::class.javaPrimitiveType
+                )
+            } catch (_: NoSuchMethodException) {
+                IDevicePolicyManager::class.java.getMethod("forceUpdateUserSetupComplete")
             }
-            if (withUserId.isFailure) {
-                wrapped.javaClass.getMethod("forceUpdateUserSetupComplete")
-                    .invoke(wrapped)
-            }
-        }
-    }
+            if (method.parameterTypes.isEmpty()) method.invoke(wrapped)
+            else method.invoke(wrapped, userId)
+            true
+        }.onFailure {
+            Log.w("UserSetupComplete", "Failed to refresh setup state", it)
+        }.getOrDefault(false)
 
     private fun shizukuExec(vararg command: String): ShizukuProcessResult? {
         val process = try {
