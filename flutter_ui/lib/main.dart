@@ -163,11 +163,10 @@ class _BootstrapPageState extends State<BootstrapPage> {
         }
         final data = snapshot.data!;
         if (data['screen'] == 'permission') {
+          final request = data['request'] as Map<String, dynamic>? ?? const {};
           return PermissionRequestPage(
-            key: ValueKey(
-              (data['request'] as Map<String, dynamic>?)?['requestId'],
-            ),
-            data: data['request'] as Map<String, dynamic>? ?? const {},
+            key: ValueKey(request['requestId']),
+            data: request,
           );
         }
         if (data['agreementAccepted'] != true) {

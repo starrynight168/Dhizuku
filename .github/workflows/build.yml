@@ -30,6 +30,10 @@ jobs:
         run: flutter pub get
         working-directory: flutter_ui
 
+      - name: Test Flutter
+        run: flutter test --no-pub
+        working-directory: flutter_ui
+
       - name: Setup Java
         uses: actions/setup-java@v5
         with:

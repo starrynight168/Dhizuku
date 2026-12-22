@@ -10,9 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.IBinder
 import android.os.IInterface
+import android.os.PersistableBundle
 import android.system.Os
 
 import androidx.lifecycle.ViewModel
@@ -37,8 +37,8 @@ import org.koin.core.component.inject
 import org.xmlpull.v1.XmlPullParserException
 
 import java.io.IOException
-import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 
 import rikka.shizuku.ShizukuBinderWrapper
 
@@ -149,10 +149,12 @@ class ActivateViewModel : ViewModel(), KoinComponent {
     @SuppressLint("NewApi")
     private suspend fun activateByDhizuku(comp: ComponentName) =
         requireDhizukuPermissionGranted {
-            requireBinderWrapperDevicePolicyManager(wrapper = {
+            withWrappedPolicyService(wrapper = {
                 Dhizuku.binderWrapper(it)
             }) {
-                it.transferOwnership(Dhizuku.getOwnerComponent(), comp, null)
+                it.policyMethod("transferOwnership", arrayOf(ComponentName::class.java,
+                    ComponentName::class.java, PersistableBundle::class.java))
+                    .invoke(it, Dhizuku.getOwnerComponent(), comp, null)
             }
             DhizukuState.sync(context)
         }
@@ -164,11 +166,11 @@ class ActivateViewModel : ViewModel(), KoinComponent {
             delay(1500)
             val userId = Os.getuid() / 100000
             UserSetupCompleteBypass.runWithTemporaryBypass(context, userId) {
-                requireBinderWrapperDevicePolicyManager(wrapper = {
+                withWrappedPolicyService(wrapper = {
                     ShizukuBinderWrapper(it)
                 }) {
-                    if (!it.isAdminActive(who)) it.setActiveAdmin(who, true, userId)
-                    it.setDeviceOwner(who, null, userId)
+                    if (!it.isAdminActive(who, userId)) it.setActiveAdmin(who, userId)
+                    it.setDeviceOwner(who, userId)
                 }
             }
         }
@@ -180,109 +182,85 @@ class ActivateViewModel : ViewModel(), KoinComponent {
             delay(1500)
             val userId = Os.getuid() / 100000
             UserSetupCompleteBypass.runWithTemporaryBypass(context, userId) {
-                requireBinderWrapperDevicePolicyManager(wrapper = {
+                withWrappedPolicyService(wrapper = {
                     ShizukuBinderWrapper(it)
                 }) {
-                    if (!it.isAdminActive(who)) it.setActiveAdmin(who, true, userId)
-                    it.setProfileOwner(who, null, userId)
+                    if (!it.isAdminActive(who, userId)) it.setActiveAdmin(who, userId)
+                    it.setProfileOwner(who, userId)
                 }
             }
         }
 
-    private fun DevicePolicyManager.setActiveAdmin(
-        policyReceiver: ComponentName,
-        refreshing: Boolean,
-        userHandle: Int
-    ) = this::class.java
-        .getDeclaredMethod(
-            "setActiveAdmin",
-            ComponentName::class.java,
-            Boolean::class.java,
-            Int::class.java
-        )
-        .also { it.isAccessible = true }
-        .invoke(this, policyReceiver, refreshing, userHandle)
+    private val componentType = ComponentName::class.java
+    private val intType = Int::class.javaPrimitiveType!!
+    private val booleanType = Boolean::class.javaPrimitiveType!!
 
-    private fun DevicePolicyManager.setDeviceOwner(
-        who: ComponentName,
-        ownerName: String?,
-        userId: Int
-    ) {
-        val clazz = this::class.java
-        val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            clazz.getDeclaredMethod("setDeviceOwner", ComponentName::class.java, Int::class.java)
-                .also { it.isAccessible = true }.invoke(this, who, userId) as? Boolean ?: false
-        } else {
-            clazz.getDeclaredMethod(
-                "setDeviceOwner",
-                ComponentName::class.java,
-                String::class.java,
-                Int::class.java
-            ).also { it.isAccessible = true }.invoke(this, who, ownerName, userId) as? Boolean ?: false
+    private fun IDevicePolicyManager.policyMethod(
+        name: String,
+        vararg signatures: Array<Class<*>>
+    ): Method {
+        for (signature in signatures) {
+            try {
+                return IDevicePolicyManager::class.java.getMethod(name, *signature)
+            } catch (_: NoSuchMethodException) {
+            }
         }
-        check(success) {
+        throw NoSuchMethodException("Unsupported device policy method: $name")
+    }
+
+    private fun IDevicePolicyManager.isAdminActive(who: ComponentName, userId: Int) =
+        policyMethod("isAdminActive", arrayOf(componentType, intType))
+            .invoke(this, who, userId) as Boolean
+
+    private fun IDevicePolicyManager.setActiveAdmin(who: ComponentName, userId: Int) {
+        val method = policyMethod("setActiveAdmin",
+            arrayOf(componentType, booleanType, intType, String::class.java),
+            arrayOf(componentType, booleanType, intType))
+        if (method.parameterCount == 4) method.invoke(this, who, true, userId, null)
+        else method.invoke(this, who, true, userId)
+    }
+
+    private fun IDevicePolicyManager.setDeviceOwner(who: ComponentName, userId: Int) {
+        val method = policyMethod("setDeviceOwner",
+            arrayOf(componentType, intType, booleanType),
+            arrayOf(componentType, String::class.java, intType, booleanType),
+            arrayOf(componentType, String::class.java, intType))
+        val success = when (method.parameterCount) {
+            4 -> method.invoke(this, who, null, userId, true)
+            else -> if (method.parameterTypes[1] == intType) method.invoke(this, who, userId, true)
+            else method.invoke(this, who, null, userId)
+        }
+        check(success == true) {
             "Android refused to set $who as device owner. Check system accounts, additional users, and device setup state."
         }
     }
 
-    private fun DevicePolicyManager.setProfileOwner(
-        who: ComponentName,
-        ownerName: String?,
-        userId: Int
-    ) {
-        val clazz = this::class.java
-        val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            clazz.getDeclaredMethod("setProfileOwner", ComponentName::class.java, Int::class.java)
-                .also { it.isAccessible = true }.invoke(this, who, userId) as? Boolean ?: false
-        } else {
-            clazz.getDeclaredMethod(
-                "setProfileOwner",
-                ComponentName::class.java,
-                String::class.java,
-                Int::class.java
-            ).also { it.isAccessible = true }.invoke(this, who, ownerName, userId) as? Boolean ?: false
-        }
-        check(success) {
+    private fun IDevicePolicyManager.setProfileOwner(who: ComponentName, userId: Int) {
+        val method = policyMethod("setProfileOwner",
+            arrayOf(componentType, intType),
+            arrayOf(componentType, String::class.java, intType))
+        val success = if (method.parameterCount == 2) method.invoke(this, who, userId)
+        else method.invoke(this, who, null, userId)
+        check(success == true) {
             "Android refused to set $who as profile owner. Check the selected user and device setup state."
         }
     }
 
     @SuppressLint("PrivateApi")
-    private fun requireBinderWrapperDevicePolicyManager(
+    private fun withWrappedPolicyService(
         wrapper: (IBinder) -> IBinder,
-        action: (DevicePolicyManager) -> Unit
+        action: (IDevicePolicyManager) -> Unit
     ) {
         val manager =
             context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        var field: Field? = null
-        var iInterface: IInterface? = null
-        try {
-            val serviceField = manager.javaClass.getDeclaredField("mService")
-                .also { it.isAccessible = true }
-            field = serviceField
-            val originalService = checkNotNull(serviceField.get(manager) as? IInterface) {
-                "Device policy service is unavailable"
-            }
-            iInterface = originalService
-            val originalBinder = checkNotNull(originalService.asBinder()) {
-                "Device policy service Binder is unavailable"
-            }
-            val wrappedBinder = checkNotNull(wrapper.invoke(originalBinder)) {
-                "Binder wrapper returned no service"
-            }
-            val wrappedService = checkNotNull(
-                IDevicePolicyManager.Stub.asInterface(wrappedBinder)
-            ) {
-                "Unable to create wrapped device policy service"
-            }
-            serviceField.set(manager, wrappedService)
-            action.invoke(manager)
-        } finally {
-            try {
-                if (field != null && iInterface != null)
-                    field.set(manager, iInterface)
-            } catch (ignored: Throwable) {
-            }
+        val field = DevicePolicyManager::class.java.getDeclaredField("mService")
+            .also { it.isAccessible = true }
+        val service = checkNotNull(field.get(manager) as? IInterface) {
+            "Device policy service is unavailable"
         }
+        val wrapped = checkNotNull(IDevicePolicyManager.Stub.asInterface(wrapper(service.asBinder()))) {
+            "Unable to create wrapped device policy service"
+        }
+        action(wrapped)
     }
 }

@@ -7,8 +7,14 @@ class DhizukuApi {
     Future<dynamic> Function(MethodCall)? handler,
   ) => _channel.setMethodCallHandler(handler);
 
-  static Future<Map<String, dynamic>> getInitialData() async =>
-      Map<String, dynamic>.from(await _channel.invokeMethod('getInitialData'));
+  static Future<Map<String, dynamic>> getInitialData() async {
+    final data = Map<String, dynamic>.from(
+      await _channel.invokeMethod('getInitialData'),
+    );
+    final request = data['request'];
+    if (request is Map) data['request'] = Map<String, dynamic>.from(request);
+    return data;
+  }
 
   static Future<void> acceptAgreement() =>
       _channel.invokeMethod<void>('acceptAgreement');
