@@ -21,4 +21,12 @@ void main() {
     expect(request['requestId'], 7);
     expect(request['packageName'], 'example');
   });
+
+  test('reports whether activation cancellation was accepted', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'cancelActivation');
+      return false;
+    });
+    expect(await DhizukuApi.cancelActivation(), isFalse);
+  });
 }

@@ -32,7 +32,6 @@ import com.rosan.dhizuku.data.settings.repo.SettingsRepo
 import com.rosan.dhizuku.server.DhizukuState
 import com.rosan.dhizuku.shared.DhizukuVariables
 import com.rosan.dhizuku.ui.page.settings.activate.ActivateViewModel
-import com.rosan.dhizuku.ui.page.settings.activate.ActivateViewState
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -46,6 +45,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -129,8 +129,7 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
             "getAdmins" -> launch(result) { admins() }
             "activateOwner" -> launch(result) { activateOwner(call) }
             "cancelActivation" -> {
-                activateViewModel.cancel()
-                result.success(null)
+                result.success(activateViewModel.cancel())
             }
             "deactivateOwner" -> launch(result) { deactivateOwner() }
             "shutdown" -> {
@@ -586,16 +585,19 @@ class DhizukuFlutterBridge(private val activity: ComponentActivity) :
             else -> ActivateViewModel.Mode.Dhizuku
         }
         val component = ComponentName(packageName, className)
-        if (ownerType == "profile") activateViewModel.activateAsProfileOwner(mode, component)
-        else activateViewModel.activateAsDeviceOwner(mode, component)
-        withTimeout(5 * 60_000L) {
-            while (activateViewModel.state.status is ActivateViewState.Status.Running) delay(100)
+        val activation = if (ownerType == "profile") {
+            activateViewModel.activateAsProfileOwner(mode, component)
+        } else {
+            activateViewModel.activateAsDeviceOwner(mode, component)
         }
-        val status = activateViewModel.state.status
-        if (status !is ActivateViewState.Status.End) {
-            throw CancellationException("Activation cancelled")
+        val completed = withTimeoutOrNull(5 * 60_000L) {
+            activation.await()
+            true
+        } ?: false
+        if (!completed) {
+            if (activateViewModel.cancel(activation)) error("Activation timed out")
+            activation.await()
         }
-        status.error?.let { throw it }
         withContext(Dispatchers.IO) {
             DhizukuState.sync(activity.applicationContext)
         }

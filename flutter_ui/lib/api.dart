@@ -133,8 +133,8 @@ class DhizukuApi {
     'mode': mode,
   });
 
-  static Future<void> cancelActivation() =>
-      _channel.invokeMethod<void>('cancelActivation');
+  static Future<bool> cancelActivation() async =>
+      await _channel.invokeMethod<bool>('cancelActivation') ?? false;
 
   static Future<bool> openUrl(String url) async =>
       await _channel.invokeMethod<bool>('openUrl', {'url': url}) ?? false;

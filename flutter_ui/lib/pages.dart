@@ -3052,7 +3052,7 @@ class _ActivationPageState extends State<ActivationPage> {
       setState(() => _busy = false);
       return;
     }
-    var cancelRequested = false;
+    Future<bool>? cancellation;
     var progressOpen = true;
     var retryAfterFailure = false;
     var openGuideAfterFailure = false;
@@ -3066,16 +3066,9 @@ class _ActivationPageState extends State<ActivationPage> {
             title: tr(dialogContext, 'activate'),
             actions: [
               DhizukuTextButton(
-                onPressed: () async {
-                  if (cancelRequested) return;
-                  cancelRequested = true;
-                  progressOpen = false;
-                  try {
-                    await DhizukuApi.cancelActivation();
-                  } catch (_) {}
-                  if (dialogContext.mounted) {
-                    Navigator.pop(dialogContext);
-                  }
+                onPressed: () {
+                  if (cancellation != null) return;
+                  cancellation = DhizukuApi.cancelActivation().catchError((_) => false);
                 },
                 child: Text(tr(dialogContext, 'cancel')),
               ),
@@ -3105,7 +3098,7 @@ class _ActivationPageState extends State<ActivationPage> {
         progressOpen = false;
         Navigator.of(context).pop();
       }
-      if (cancelRequested) {
+      if (await (cancellation ?? Future<bool>.value(false))) {
         if (mounted) {
           showDhizukuBanner(context, tr(context, 'activation_cancelled'));
           _reload();
@@ -3129,12 +3122,13 @@ class _ActivationPageState extends State<ActivationPage> {
       );
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
+      final cancelled = await (cancellation ?? Future<bool>.value(false));
       if (mounted) {
         if (progressOpen) {
           progressOpen = false;
           Navigator.of(context).pop();
         }
-        if (cancelRequested) {
+        if (cancelled) {
           showDhizukuBanner(context, tr(context, 'activation_cancelled'));
           _reload();
           return;

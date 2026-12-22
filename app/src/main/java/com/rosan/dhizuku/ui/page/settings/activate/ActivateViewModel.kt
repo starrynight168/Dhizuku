@@ -26,8 +26,10 @@ import com.rosan.dhizuku.data.common.util.UserSetupCompleteBypass
 import com.rosan.dhizuku.server.DhizukuState
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -97,58 +99,69 @@ class ActivateViewModel : ViewModel(), KoinComponent {
         }
     }
 
-    private var activateJob: Job? = null
+    private val activationGate = ActivationGate()
+    private var activateJob: Deferred<Unit>? = null
 
-    fun cancel() {
+    fun cancel(expected: Deferred<Unit>? = null): Boolean = synchronized(activationGate) {
+        if (expected != null && activateJob !== expected) return@synchronized false
+        if (!activationGate.cancel()) return@synchronized false
         activateJob?.cancel()
+        activateJob = null
         state = state.copy(status = ActivateViewState.Status.Waiting)
+        true
     }
 
-    fun activateAsDeviceOwner(
-        mode: Mode,
-        comp: ComponentName
-    ) {
-        state = state.copy(status = ActivateViewState.Status.Running)
-        activateJob?.cancel()
-        activateJob = viewModelScope.launch(Dispatchers.IO) {
-            val exceptionOrNull = kotlin.runCatching {
-                when (mode) {
-                    Mode.Dhizuku -> activateByDhizuku(comp)
-                    Mode.Shizuku -> activateAsDeviceOwnerByShizuku(comp)
-                }
-            }.exceptionOrNull().let {
-                if (it is InvocationTargetException) it.targetException
-                else it
+    fun activateAsDeviceOwner(mode: Mode, comp: ComponentName): Deferred<Unit> =
+        startActivation { ticket ->
+            when (mode) {
+                Mode.Dhizuku -> activateByDhizuku(comp, ticket)
+                Mode.Shizuku -> activateAsDeviceOwnerByShizuku(comp, ticket)
             }
-            if (exceptionOrNull is CancellationException) return@launch
-            state = state.copy(status = ActivateViewState.Status.End(error = exceptionOrNull))
         }
-    }
 
-    fun activateAsProfileOwner(
-        mode: Mode,
-        comp: ComponentName
-    ) {
-        state = state.copy(status = ActivateViewState.Status.Running)
-        activateJob?.cancel()
-        activateJob = viewModelScope.launch(Dispatchers.IO) {
-            val exceptionOrNull = kotlin.runCatching {
-                when (mode) {
-                    Mode.Dhizuku -> activateByDhizuku(comp)
-                    Mode.Shizuku -> activateAsProfileOwnerByShizuku(comp)
-                }
-            }.exceptionOrNull().let {
-                if (it is InvocationTargetException) it.targetException
-                else it
+    fun activateAsProfileOwner(mode: Mode, comp: ComponentName): Deferred<Unit> =
+        startActivation { ticket ->
+            when (mode) {
+                Mode.Dhizuku -> activateByDhizuku(comp, ticket)
+                Mode.Shizuku -> activateAsProfileOwnerByShizuku(comp, ticket)
             }
-            if (exceptionOrNull is CancellationException) return@launch
-            state = state.copy(status = ActivateViewState.Status.End(error = exceptionOrNull))
         }
+
+    private fun startActivation(action: suspend (ActivationGate.Ticket) -> Unit): Deferred<Unit> =
+        synchronized(activationGate) {
+            val ticket = activationGate.start()
+            state = state.copy(status = ActivateViewState.Status.Running)
+            viewModelScope.async(Dispatchers.IO) {
+                var failure: Throwable? = null
+                try {
+                    action(ticket)
+                } catch (error: Throwable) {
+                    val cause = if (error is InvocationTargetException) error.targetException else error
+                    failure = cause
+                    throw cause
+                } finally {
+                    synchronized(activationGate) {
+                        if (activationGate.finish(ticket)) {
+                            activateJob = null
+                            state = state.copy(status = if (failure is CancellationException) {
+                                ActivateViewState.Status.Waiting
+                            } else {
+                                ActivateViewState.Status.End(error = failure)
+                            })
+                        }
+                    }
+                }
+            }.also { activateJob = it }
+        }
+
+    private fun beginOwnershipChange(ticket: ActivationGate.Ticket) {
+        if (!activationGate.beginCommit(ticket)) throw CancellationException("Activation cancelled")
     }
 
     @SuppressLint("NewApi")
-    private suspend fun activateByDhizuku(comp: ComponentName) =
+    private suspend fun activateByDhizuku(comp: ComponentName, ticket: ActivationGate.Ticket) =
         requireDhizukuPermissionGranted {
+            beginOwnershipChange(ticket)
             withWrappedPolicyService(wrapper = {
                 Dhizuku.binderWrapper(it)
             }) {
@@ -160,12 +173,13 @@ class ActivateViewModel : ViewModel(), KoinComponent {
         }
 
     @SuppressLint("PrivateApi")
-    private suspend fun activateAsDeviceOwnerByShizuku(who: ComponentName) =
+    private suspend fun activateAsDeviceOwnerByShizuku(who: ComponentName, ticket: ActivationGate.Ticket) =
         requireShizukuPermissionGranted() {
             // wait for the account cache be refreshed
             delay(1500)
             val userId = Os.getuid() / 100000
             UserSetupCompleteBypass.runWithTemporaryBypass(context, userId) {
+                beginOwnershipChange(ticket)
                 withWrappedPolicyService(wrapper = {
                     ShizukuBinderWrapper(it)
                 }) {
@@ -176,12 +190,13 @@ class ActivateViewModel : ViewModel(), KoinComponent {
         }
 
     @SuppressLint("PrivateApi")
-    private suspend fun activateAsProfileOwnerByShizuku(who: ComponentName) =
+    private suspend fun activateAsProfileOwnerByShizuku(who: ComponentName, ticket: ActivationGate.Ticket) =
         requireShizukuPermissionGranted() {
             // wait for the account cache be refreshed
             delay(1500)
             val userId = Os.getuid() / 100000
             UserSetupCompleteBypass.runWithTemporaryBypass(context, userId) {
+                beginOwnershipChange(ticket)
                 withWrappedPolicyService(wrapper = {
                     ShizukuBinderWrapper(it)
                 }) {
